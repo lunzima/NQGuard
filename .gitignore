@@ -1,0 +1,11 @@
+build/
+*.o
+*.obj
+*.pdb
+*.log
+*.bak
+*.orig
+*.tmp
+.gotmp-*/
+/*.png
+verification/
