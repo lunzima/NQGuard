@@ -38,14 +38,14 @@ $(BUILD)/navi33adj.exe: tools/navi33adj/src/main.c $(CORE_LIB)
 	$(CC) $(CFLAGS) -static -static-libgcc -o $@ $< $(CORE_LIB) -ld3d11 -ldxgi -ldxguid -ladvapi32
 
 runtime-files: | $(BUILD)
-	cp third_party/win32/inpoutx64.dll third_party/win32/WinRing0x64.dll third_party/win32/WinRing0x64.sys $(BUILD)/
+	cp third_party/win32/inpoutx64.dll third_party/win32/WinRing0x64.sys $(BUILD)/
 	rm -rf $(BUILD)/assets/icons $(BUILD)/assets/lang
 	mkdir -p $(BUILD)/assets/icons $(BUILD)/assets/lang
 	cp assets/icons/*.png $(BUILD)/assets/icons/
 	cp assets/lang/*.ini $(BUILD)/assets/lang/
 
 clean:
-	rm -f $(BUILD)/*.o $(BUILD)/*.a $(BUILD)/NQGuard.exe $(BUILD)/NQGuardAgent.exe $(BUILD)/navi33adj.exe $(BUILD)/inpoutx64.dll $(BUILD)/WinRing0x64.dll $(BUILD)/WinRing0x64.sys
+	rm -f $(BUILD)/*.o $(BUILD)/*.a $(BUILD)/NQGuard.exe $(BUILD)/NQGuardAgent.exe $(BUILD)/navi33adj.exe $(BUILD)/inpoutx64.dll $(BUILD)/WinRing0x64.sys
 	rm -rf $(BUILD)/core $(BUILD)/assets
 
 .PHONY: all runtime-files clean

@@ -16,6 +16,9 @@ $AgentPath = Join-Path $InstallDir 'NQGuardAgent.exe'
 $NaviPath = Join-Path $InstallDir 'navi33adj.exe'
 $InstallMarker = Join-Path $InstallDir 'install.marker'
 $InstallMarkerText = 'NQGuard install root'
+$WinRingService = 'NQGuardWinRing0'
+$WinRingSys = Join-Path $InstallDir 'WinRing0x64.sys'
+$WinRingMarker = Join-Path $InstallDir 'winring0-owned'
 
 function Assert-TrustedInstallDir {
     if (-not (Test-Path -LiteralPath $InstallDir -PathType Container)) {
@@ -67,6 +70,62 @@ function Stop-NqService {
     }
 }
 
+function Get-WinRingService {
+    $svc = Get-Service -Name $WinRingService -ErrorAction SilentlyContinue
+    if (-not $svc) { return $null }
+    $reg = Get-ItemProperty -LiteralPath "HKLM:\SYSTEM\CurrentControlSet\Services\$WinRingService" -ErrorAction Stop
+    [pscustomobject]@{ Name = $WinRingService; State = $svc.Status; PathName = $reg.ImagePath }
+}
+
+function Assert-WinRingImage {
+    param($Service)
+    $path = $Service.PathName
+    if (-not $path) { throw "Cannot determine the image path of $WinRingService" }
+    $normalized = $path.Trim().Trim('"')
+    if ($normalized.StartsWith('\??\')) { $normalized = $normalized.Substring(4) }
+    $normalized = [IO.Path]::GetFullPath($normalized)
+    $expected = [IO.Path]::GetFullPath($WinRingSys)
+    if (-not [string]::Equals($normalized, $expected, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "Service $WinRingService points elsewhere ($path); refusing to modify it"
+    }
+}
+
+function Stop-WinRingService {
+    $svc = Get-WinRingService
+    if (-not $svc) { return }
+    Assert-WinRingImage $svc
+    if ($svc.State -ne 'Stopped') {
+        Stop-Service -Name $WinRingService -Force
+        (Get-Service -Name $WinRingService).WaitForStatus('Stopped', [TimeSpan]::FromSeconds(10))
+    }
+}
+
+function Ensure-WinRingService {
+    $svc = Get-WinRingService
+    if ($svc) {
+        Assert-WinRingImage $svc
+    } else {
+        & sc.exe create $WinRingService type= kernel start= demand error= normal binPath= $WinRingSys | Out-Null
+        if ($LASTEXITCODE -ne 0) { throw "sc.exe create failed for $WinRingService (exit $LASTEXITCODE)" }
+        [IO.File]::WriteAllText($WinRingMarker, $WinRingSys, [Text.UTF8Encoding]::new($false))
+    }
+}
+
+function Remove-WinRingService {
+    $svc = Get-WinRingService
+    if (-not $svc) { return }
+    if (-not (Test-Path -LiteralPath $WinRingMarker -PathType Leaf) -or
+        [IO.File]::ReadAllText($WinRingMarker) -ne $WinRingSys) {
+        Write-Host "WinRing0 driver service is not owned by this installation; left installed."
+        return
+    }
+    Assert-WinRingImage $svc
+    Stop-WinRingService
+    & sc.exe delete $WinRingService | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "sc.exe delete failed for $WinRingService (exit $LASTEXITCODE)" }
+    Remove-Item -LiteralPath $WinRingMarker -Force
+}
+
 if ($Uninstall) {
     Assert-TrustedInstallDir
     Stop-NqAgent
@@ -85,10 +144,11 @@ if ($Uninstall) {
         & $NaviPath --uninstall-driver | Out-Host
         if ($LASTEXITCODE -ne 0) { throw "driver removal failed (exit $LASTEXITCODE); keeping installed files" }
     }
+    Remove-WinRingService
     Remove-ItemProperty -Path $RunKey -Name $RunValue -ErrorAction SilentlyContinue
     $files = @(
         'NQGuard.exe', 'NQGuardAgent.exe', 'navi33adj.exe', 'inpoutx64.dll',
-        'WinRing0x64.dll', 'WinRing0x64.sys'
+        'WinRing0x64.sys'
     )
     foreach ($f in $files) {
         $p = Join-Path $InstallDir $f
@@ -102,7 +162,7 @@ if ($Uninstall) {
     exit 0
 }
 
-foreach ($need in @('NQGuard.exe', 'NQGuardAgent.exe', 'navi33adj.exe', 'inpoutx64.dll', 'WinRing0x64.dll', 'WinRing0x64.sys', 'assets\icons\quiet.png', 'assets\icons\balanced.png', 'assets\icons\performance.png', 'assets\icons\guard.png', 'assets\lang\en.ini', 'assets\lang\zh-CN.ini')) {
+foreach ($need in @('NQGuard.exe', 'NQGuardAgent.exe', 'navi33adj.exe', 'inpoutx64.dll', 'WinRing0x64.sys', 'assets\icons\quiet.png', 'assets\icons\balanced.png', 'assets\icons\performance.png', 'assets\icons\guard.png', 'assets\lang\en.ini', 'assets\lang\zh-CN.ini')) {
     $p = Join-Path $SourceDir $need
     if (-not (Test-Path -LiteralPath $p)) {
         throw "Build artifact missing: $p. Run mingw32-make all in the project root first."
@@ -111,6 +171,7 @@ foreach ($need in @('NQGuard.exe', 'NQGuardAgent.exe', 'navi33adj.exe', 'inpoutx
 
 Stop-NqAgent
 Stop-NqService
+Stop-WinRingService
 & sc.exe delete $ServiceName | Out-Null
 Start-Sleep -Milliseconds 300
 
@@ -147,9 +208,10 @@ if ($LASTEXITCODE -ne 0) { throw "icacls setowner failed for $InstallDir (exit $
 Copy-Item -LiteralPath (Join-Path $SourceDir 'NQGuard.exe') -Destination $ExePath -Force
 Copy-Item -LiteralPath (Join-Path $SourceDir 'NQGuardAgent.exe') -Destination $AgentPath -Force
 Copy-Item -LiteralPath (Join-Path $SourceDir 'navi33adj.exe') -Destination $NaviPath -Force
-foreach ($f in @('inpoutx64.dll', 'WinRing0x64.dll', 'WinRing0x64.sys')) {
+foreach ($f in @('inpoutx64.dll', 'WinRing0x64.sys')) {
     Copy-Item -LiteralPath (Join-Path $SourceDir $f) -Destination (Join-Path $InstallDir $f) -Force
 }
+Ensure-WinRingService
 Copy-Item -Path (Join-Path $SourceDir 'assets\icons\*.png') -Destination (Join-Path $InstallDir 'assets\icons') -Force
 Copy-Item -Path (Join-Path $SourceDir 'assets\lang\*.ini') -Destination (Join-Path $InstallDir 'assets\lang') -Force
 [IO.File]::WriteAllText($InstallMarker, $InstallMarkerText, [Text.UTF8Encoding]::new($false))

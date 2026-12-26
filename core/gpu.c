@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LGPL-3.0-or-later
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <winioctl.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -11,9 +12,6 @@
 typedef BOOL (WINAPI *fn_IsInpOutDriverOpen)(void);
 typedef PBYTE (WINAPI *fn_MapPhysToLin)(uintptr_t, size_t, HANDLE *);
 typedef ULONG (WINAPI *fn_UnmapPhysicalMemory)(HANDLE, uintptr_t);
-typedef BOOL (WINAPI *fn_InitializeOls)(void);
-typedef VOID (WINAPI *fn_DeinitializeOls)(void);
-typedef BOOL (WINAPI *fn_ReadPciConfigDwordEx)(DWORD, DWORD, PDWORD);
 
 #define MP1_MMIO_PAGE_OFFSET 0x58000u
 #define MP1_MMIO_PAGE_SIZE   0x1000u
@@ -24,17 +22,26 @@ typedef BOOL (WINAPI *fn_ReadPciConfigDwordEx)(DWORD, DWORD, PDWORD);
 #define INPOUT_MARKER_DIR    "C:\\ProgramData\\NQGuard"
 #define INPOUT_MARKER_PATH   INPOUT_MARKER_DIR "\\inpout-owned"
 
+#define WINRING0_SERVICE "NQGuardWinRing0"
+#define WINRING0_DEVICE "\\\\.\\WinRing0_1_2_0"
+#define WINRING0_SYS_PATH "C:\\ProgramData\\NQGuard\\WinRing0x64.sys"
+#define OLS_TYPE 40000u
+#define IOCTL_OLS_READ_PCI_CONFIG CTL_CODE(OLS_TYPE, 0x851, METHOD_BUFFERED, FILE_READ_ACCESS)
+
+typedef struct {
+    ULONG pci_address;
+    ULONG pci_offset;
+} OLS_READ_PCI_CONFIG_INPUT;
+
 struct gpu {
     HMODULE inpout;
-    HMODULE ols;
     fn_UnmapPhysicalMemory unmap_phys;
-    fn_DeinitializeOls deinit_ols;
-    fn_ReadPciConfigDwordEx read_pci;
     uint32_t pci_address;
     uint16_t device_id;
     uint8_t revision;
     uint64_t bar5;
     HANDLE section;
+    HANDLE winring0;
     volatile uint32_t *mmio;
 };
 
@@ -354,9 +361,156 @@ fail:
 
 static int read_pci_dword(struct gpu *g, uint32_t address, DWORD reg, DWORD *value)
 {
-    if (!g || !g->read_pci || !value)
+    OLS_READ_PCI_CONFIG_INPUT in;
+    DWORD returned = 0;
+
+    if (!g || !g->winring0 || !value)
         return 0;
-    return g->read_pci(address, reg, value) != FALSE;
+    in.pci_address = address;
+    in.pci_offset = reg;
+    if (!DeviceIoControl(g->winring0, IOCTL_OLS_READ_PCI_CONFIG,
+                         &in, sizeof(in), value, sizeof(*value), &returned, NULL))
+        return 0;
+    return returned == sizeof(*value);
+}
+
+static int service_image_matches(SC_HANDLE svc, const char *expected, int *matches,
+                                 char *err, size_t errlen)
+{
+    DWORD needed = 0;
+    DWORD e;
+    QUERY_SERVICE_CONFIGA *cfg = NULL;
+    char *image;
+    char *quote;
+    int rc = -1;
+
+    *matches = 0;
+    if (!QueryServiceConfigA(svc, NULL, 0, &needed)) {
+        e = GetLastError();
+        if (e != ERROR_INSUFFICIENT_BUFFER) {
+            set_err(err, errlen, "cannot read WinRing0 driver service configuration (error %lu)", e);
+            return -1;
+        }
+    }
+    if (needed == 0) {
+        set_err(err, errlen, "WinRing0 driver service has an empty configuration");
+        return -1;
+    }
+    cfg = malloc(needed);
+    if (!cfg) {
+        set_err(err, errlen, "out of memory reading WinRing0 driver service configuration");
+        return -1;
+    }
+    if (!QueryServiceConfigA(svc, cfg, needed, &needed)) {
+        set_err(err, errlen, "cannot read WinRing0 driver service configuration (error %lu)", GetLastError());
+        goto out;
+    }
+    image = cfg->lpBinaryPathName;
+    if (image[0] == '"') {
+        image++;
+        quote = strchr(image, '"');
+        if (quote)
+            *quote = '\0';
+        else
+            image = NULL;
+    }
+    if (image && strncmp(image, "\\??\\", 4) == 0)
+        image += 4;
+    if (image)
+        *matches = _stricmp(image, expected) == 0;
+    rc = 0;
+out:
+    free(cfg);
+    return rc;
+}
+
+static int winring0_open(struct gpu *g, char *err, size_t errlen)
+{
+    SC_HANDLE scm = NULL;
+    SC_HANDLE svc = NULL;
+    SERVICE_STATUS status;
+    DWORD e;
+    int matches = 0;
+    int rc = -1;
+
+    if (g->winring0)
+        return 0;
+    scm = OpenSCManagerA(NULL, NULL, SC_MANAGER_CONNECT);
+    if (!scm) {
+        set_err(err, errlen, "cannot open service manager (error %lu)", GetLastError());
+        return -1;
+    }
+    svc = OpenServiceA(scm, WINRING0_SERVICE, SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS);
+    if (!svc) {
+        e = GetLastError();
+        if (e == ERROR_SERVICE_DOES_NOT_EXIST)
+            set_err(err, errlen, "WinRing0 driver service is missing; reinstall NQGuard");
+        else
+            set_err(err, errlen, "cannot open WinRing0 driver service (error %lu)", e);
+        goto out;
+    }
+    if (!QueryServiceStatus(svc, &status)) {
+        set_err(err, errlen, "cannot query WinRing0 driver service (error %lu)", GetLastError());
+        goto out;
+    }
+    if (status.dwCurrentState != SERVICE_RUNNING) {
+        CloseServiceHandle(svc);
+        svc = OpenServiceA(scm, WINRING0_SERVICE,
+                           SERVICE_QUERY_CONFIG | SERVICE_QUERY_STATUS | SERVICE_START);
+        if (!svc) {
+            e = GetLastError();
+            if (e == ERROR_ACCESS_DENIED)
+                set_err(err, errlen, "WinRing0 driver service is stopped and needs administrator rights to start");
+            else
+                set_err(err, errlen, "cannot open WinRing0 driver service for start (error %lu)", e);
+            goto out;
+        }
+        if (service_image_matches(svc, WINRING0_SYS_PATH, &matches, err, errlen) != 0)
+            goto out;
+        if (!matches) {
+            set_err(err, errlen, "WinRing0 driver service points to a different image");
+            goto out;
+        }
+        if (!StartServiceA(svc, 0, NULL)) {
+            e = GetLastError();
+            if (e != ERROR_SERVICE_ALREADY_RUNNING) {
+                set_err(err, errlen, "cannot start WinRing0 driver service (error %lu)", e);
+                goto out;
+            }
+        }
+        if (wait_service_state(svc, SERVICE_RUNNING, 100) != 0) {
+            set_err(err, errlen, "WinRing0 driver service did not reach running state");
+            goto out;
+        }
+    } else {
+        if (service_image_matches(svc, WINRING0_SYS_PATH, &matches, err, errlen) != 0)
+            goto out;
+        if (!matches) {
+            set_err(err, errlen, "WinRing0 driver service points to a different image");
+            goto out;
+        }
+    }
+    CloseServiceHandle(svc);
+    svc = NULL;
+    CloseServiceHandle(scm);
+    scm = NULL;
+
+    g->winring0 = CreateFileA(WINRING0_DEVICE, GENERIC_READ | GENERIC_WRITE,
+                              FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                              FILE_ATTRIBUTE_NORMAL, NULL);
+    if (g->winring0 == INVALID_HANDLE_VALUE) {
+        e = GetLastError();
+        g->winring0 = NULL;
+        set_err(err, errlen, "cannot open WinRing0 device (error %lu)", e);
+        goto out;
+    }
+    rc = 0;
+out:
+    if (svc)
+        CloseServiceHandle(svc);
+    if (scm)
+        CloseServiceHandle(scm);
+    return rc;
 }
 
 static int scan_navi33(struct gpu *g)
@@ -403,9 +557,6 @@ struct gpu *gpu_open(char *err, size_t errlen)
     char path[1024];
     fn_IsInpOutDriverOpen inpout_open;
     fn_MapPhysToLin map_phys;
-    fn_InitializeOls init_ols;
-    fn_DeinitializeOls deinit_ols;
-    fn_ReadPciConfigDwordEx read_pci;
     DWORD cfg, lo, hi;
     int present;
 
@@ -438,20 +589,8 @@ struct gpu *gpu_open(char *err, size_t errlen)
         set_err(err, errlen, "inpoutx64 runtime is unavailable");
         goto fail;
     }
-    if (module_file("WinRing0x64.dll", path, sizeof(path)) != 0 ||
-        !(g->ols = LoadLibraryA(path))) {
-        set_err(err, errlen, "cannot load WinRing0x64.dll next to the executable");
+    if (winring0_open(g, err, errlen) != 0)
         goto fail;
-    }
-    init_ols = (fn_InitializeOls)(void *)GetProcAddress(g->ols, "InitializeOls");
-    deinit_ols = (fn_DeinitializeOls)(void *)GetProcAddress(g->ols, "DeinitializeOls");
-    read_pci = (fn_ReadPciConfigDwordEx)(void *)GetProcAddress(g->ols, "ReadPciConfigDwordEx");
-    if (!init_ols || !deinit_ols || !read_pci || !init_ols()) {
-        set_err(err, errlen, "WinRing0 PCI config reader is unavailable");
-        goto fail;
-    }
-    g->deinit_ols = deinit_ols;
-    g->read_pci = read_pci;
     if (scan_navi33(g) != 0) {
         set_err(err, errlen, "no Navi 33 PCI device (1002:7480..7499) found");
         goto fail;
@@ -495,11 +634,8 @@ void gpu_close(struct gpu *g)
         return;
     if (g->mmio && g->unmap_phys)
         g->unmap_phys(g->section, (uintptr_t)g->mmio);
-    if (g->ols) {
-        if (g->deinit_ols)
-            g->deinit_ols();
-        FreeLibrary(g->ols);
-    }
+    if (g->winring0)
+        CloseHandle(g->winring0);
     if (g->inpout)
         FreeLibrary(g->inpout);
     free(g);

@@ -28,7 +28,7 @@ NQGuard 是面向 Windows 的 AMD 独显功耗与核心频率守护工具。仓�
 
 ## 守护内容
 
-- 服务通过 `inpoutx64` 的 `MapPhysToLin` 映射 GPU BAR5 的 SMU 页，通过 WinRing0x64 的 `ReadPciConfigDwordEx` 定位设备与 BAR5。两个旧内核组件是已知限制，仅建议在无强反作弊的受控机器上使用。
+- 服务通过 `inpoutx64` 的 `MapPhysToLin` 映射 GPU BAR5 的 SMU 页，通过 WinRing0x64 驱动的 PCI 配置读取 IOCTL 定位设备与 BAR5。两个旧内核组件是已知限制，仅建议在无强反作弊的受控机器上使用。
 - 服务或 `navi33adj` 打开 GPU 时若 `inpoutx64` 服务缺失，会自动尝试安装并启动该驱动；只有由 NQGuard 首次安装的驱动会记录归属标记。
 - GFXCLK 每 5 秒重新下发软下限与软上限；软限没有公开回读，外部复位后由下一轮重新施加。
 - PPT 每 60 秒回读；偏离当前档位目标时重写，并连续三次回读匹配才计为生效。
@@ -66,7 +66,7 @@ mingw32-make all
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 ```
 
-安装脚本创建 `C:\ProgramData\NQGuard`，设置管理员所有并限制标准用户写入，复制服务、OSD 客户端、命令行工具、图标、语言资源与驱动 DLL，写入安装标记，注册并启动 LocalSystem 服务 `NQGuard`，设置失败重启，并写入当前用户的 Agent 自启动项。可选 `-EnableLog` 打开文件日志。安装只结束安装目录路径下的 Agent 进程。
+安装脚本创建 `C:\ProgramData\NQGuard`，设置管理员所有并限制标准用户写入，复制服务、OSD 客户端、命令行工具、图标、语言资源与驱动文件，写入安装标记；若 `NQGuardWinRing0` 服务不存在则安装一次并记录归属标记，注册并启动 LocalSystem 服务 `NQGuard`，设置失败重启，并写入当前用户的 Agent 自启动项。可选 `-EnableLog` 打开文件日志。安装只结束安装目录路径下的 Agent 进程。
 
 卸载：
 
@@ -74,7 +74,7 @@ powershell -ExecutionPolicy Bypass -File scripts\install.ps1
 powershell -ExecutionPolicy Bypass -File scripts\install.ps1 -Uninstall
 ```
 
-卸载先验证安装目录的所有者、重解析点、安装标记和可执行文件，再恢复显卡默认限额、删除服务、自启动项、程序文件、语言资源和安装标记，保留配置与日志。只有带 NQGuard 归属标记且服务镜像路径仍匹配的 `inpoutx64` 驱动才会被移除，共享驱动会保留。缺少安装标记的旧安装须先用当前脚本重新安装，再执行卸载。
+卸载先验证安装目录的所有者、重解析点、安装标记和可执行文件，再恢复显卡默认限额、删除服务、自启动项、程序文件、语言资源和安装标记，保留配置与日志。只有带 NQGuard 归属标记且服务镜像路径仍匹配的 `inpoutx64` 和 `NQGuardWinRing0` 驱动服务才会被移除，未由本安装器创建的服务不会被移除。缺少安装标记的旧安装须先用当前脚本重新安装，再执行卸载。
 
 ## 配置
 
@@ -161,7 +161,7 @@ navi33adj.exe --uninstall-driver    仅移除 NQGuard 创建且路径仍匹配�
 
 ## 构建
 
-需要 MinGW-w64 的 gcc、g++、ar 与 mingw32-make。产物在 `build/`：`NQGuard.exe`、`NQGuardAgent.exe`、`navi33adj.exe`、`libnqguard_core.a`、两个驱动 DLL、WinRing0 驱动文件、图标与语言资源。
+需要 MinGW-w64 的 gcc、g++、ar 与 mingw32-make。产物在 `build/`：`NQGuard.exe`、`NQGuardAgent.exe`、`navi33adj.exe`、`libnqguard_core.a`、`inpoutx64.dll`、`WinRing0x64.sys`、图标与语言资源。
 
 ## 已知限制
 
