@@ -381,8 +381,7 @@ static int ApplyFull(int want_clocks, int want_power, int cycle_mode, int *did_p
         ReportFailure("device", err);
         goto done_status;
     }
-    if (gpu_wake_start(&wake, gpu_device_id(gpu)) != 0)
-        wake = NULL;
+    wake = gpu_wake_get(gpu);
     if (WaitMailbox(gpu, wake) != 0) {
         ReportFailure("device", "SMU mailbox did not wake");
         goto done_status;
@@ -436,7 +435,6 @@ done_status:
     g_status_power_ok = 0;
     StateUnlock();
 done_close:
-    gpu_wake_stop(wake);
     gpu_close(gpu);
     return ok;
 }
@@ -637,8 +635,7 @@ static int RestoreDefaults(void)
         gpu_close(gpu);
         return 0;
     }
-    if (gpu_wake_start(&wake, gpu_device_id(gpu)) != 0)
-        wake = NULL;
+    wake = gpu_wake_get(gpu);
     if (WaitMailbox(gpu, wake) != 0) {
         Logf("restore: FAILED SMU mailbox did not wake");
         goto done;
@@ -710,7 +707,6 @@ static int RestoreDefaults(void)
     else
         Logf("restore: completed with errors");
 done:
-    gpu_wake_stop(wake);
     gpu_close(gpu);
     return ok;
 }

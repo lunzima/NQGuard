@@ -383,8 +383,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "navi33adj: %s\n", err);
         return EXIT_DEVICE;
     }
-    if (gpu_wake_start(&wake, gpu_device_id(gpu)) != 0)
-        wake = NULL;
+    wake = gpu_wake_get(gpu);
 
     deadline = GetTickCount64() + 1500;
     for (;;) {
@@ -511,7 +510,6 @@ int main(int argc, char **argv)
     }
 
 done:
-    gpu_wake_stop(wake);
     gpu_close(gpu);
     return rc;
 }

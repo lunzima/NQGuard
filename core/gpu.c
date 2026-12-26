@@ -42,8 +42,12 @@ struct gpu {
     uint64_t bar5;
     HANDLE section;
     HANDLE winring0;
+    struct gpu_wake *wake;
     volatile uint32_t *mmio;
 };
+
+int gpu_wake_start(struct gpu_wake **out, uint16_t device_id);
+void gpu_wake_stop(struct gpu_wake *wake);
 
 static void set_err(char *err, size_t errlen, const char *fmt, ...)
 {
@@ -595,8 +599,26 @@ struct gpu *gpu_open(char *err, size_t errlen)
         set_err(err, errlen, "no Navi 33 PCI device (1002:7480..7499) found");
         goto fail;
     }
-    if (!read_pci_dword(g, g->pci_address, 0x04, &cfg) || !(cfg & 2u)) {
-        set_err(err, errlen, "GPU memory space decoding is disabled in PCI command register");
+    /* Runtime D3 clears PCI memory decoding; wake before validating it. */
+    {
+        ULONGLONG deadline = GetTickCount64() + 2000;
+
+        for (;;) {
+            if (!g->wake && gpu_wake_start(&g->wake, g->device_id) != 0)
+                g->wake = NULL;
+            if (g->wake)
+                gpu_wake_touch(g->wake);
+            if (!read_pci_dword(g, g->pci_address, 0x04, &cfg))
+                goto pci_fail;
+            if ((cfg & 2u) || GetTickCount64() >= deadline)
+                break;
+            Sleep(25);
+        }
+    }
+    if (!(cfg & 2u)) {
+        set_err(err, errlen,
+                "GPU memory space decoding is disabled in PCI command register (0x%08lx, D3D11 wake %s)",
+                (unsigned long)cfg, g->wake ? "active" : "unavailable");
         goto fail;
     }
     if (!read_pci_dword(g, g->pci_address, 0x08, &cfg))
@@ -634,6 +656,8 @@ void gpu_close(struct gpu *g)
         return;
     if (g->mmio && g->unmap_phys)
         g->unmap_phys(g->section, (uintptr_t)g->mmio);
+    if (g->wake)
+        gpu_wake_stop(g->wake);
     if (g->winring0)
         CloseHandle(g->winring0);
     if (g->inpout)
@@ -641,6 +665,7 @@ void gpu_close(struct gpu *g)
     free(g);
 }
 
+struct gpu_wake *gpu_wake_get(struct gpu *g) { return g->wake; }
 uint16_t gpu_device_id(const struct gpu *g) { return g->device_id; }
 uint8_t gpu_revision(const struct gpu *g) { return g->revision; }
 uint32_t gpu_pci_address(const struct gpu *g) { return g->pci_address; }

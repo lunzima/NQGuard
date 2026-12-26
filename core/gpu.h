@@ -20,8 +20,8 @@ const char *gpu_backend_name(const struct gpu *gpu);
 int gpu_mmio_read(struct gpu *gpu, uint32_t offset, uint32_t *value);
 int gpu_mmio_write(struct gpu *gpu, uint32_t offset, uint32_t value);
 
-int gpu_wake_start(struct gpu_wake **out, uint16_t device_id);
+/* Borrowed until gpu_close; callers must not stop it. */
+struct gpu_wake *gpu_wake_get(struct gpu *gpu);
 void gpu_wake_touch(struct gpu_wake *wake);
-void gpu_wake_stop(struct gpu_wake *wake);
 
 #endif

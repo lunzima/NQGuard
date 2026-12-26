@@ -149,7 +149,7 @@ navi33adj.exe --uninstall-driver    仅移除 NQGuard 创建且路径仍匹配�
 
 ## 代码结构
 
-- `core/`：服务与命令行工具共用的 GPU 定位、SMU 邮箱、D3D11 唤醒代码。
+- `core/`：服务与命令行工具共用的 GPU 定位、SMU 邮箱、D3D11 唤醒代码。每次打开 GPU 时先唤醒设备并等待 PCI 内存解码恢复，再读取 BAR5 与访问 SMU。
 - `src/service.c`：服务生命周期、配置重载、守护调度、管道服务与模式切换。
 - `src/config.c`、`src/config.h`：配置模型、默认值、解析与范围校验。
 - `src/agent.cpp`：分层窗口 OSD、全局热键与命名管道客户端。
